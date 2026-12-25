@@ -34,12 +34,12 @@ class MainActivity : ComponentActivity() {
                 val vm: SlideSheetViewModel = viewModel()
                 val state by vm.uiState.collectAsStateWithLifecycle()
 
-                // System PDF document picker (ACTION_OPEN_DOCUMENT, zero storage permission)
+                // System PDF document picker (ACTION_OPEN_DOCUMENT with multi-select, zero storage permission)
                 val openPdfLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument()
-                ) { uri: Uri? ->
-                    if (uri != null) {
-                        vm.loadPdf(uri)
+                    contract = ActivityResultContracts.OpenMultipleDocuments()
+                ) { uris: List<Uri> ->
+                    if (uris.isNotEmpty()) {
+                        vm.loadPdfs(uris)
                     }
                 }
 

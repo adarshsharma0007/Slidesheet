@@ -73,11 +73,13 @@ class SlideSheetViewModel(application: Application) : AndroidViewModel(applicati
 
     private var exportJob: Job? = null
 
-    fun loadPdf(uri: Uri) {
-        if (_uiState.value.isLoadingPdf) return
+    fun loadPdf(uri: Uri) = loadPdfs(listOf(uri))
+
+    fun loadPdfs(uris: List<Uri>) {
+        if (uris.isEmpty() || _uiState.value.isLoadingPdf) return
         _uiState.update { it.copy(isLoadingPdf = true, homeError = null) }
         viewModelScope.launch {
-            when (val result = pdfEngine.loadPdf(uri)) {
+            when (val result = pdfEngine.loadPdfs(uris)) {
                 is PdfLoadResult.Success -> {
                     val info = result.info
                     val initialItems = List(info.pageCount) { pageIdx ->

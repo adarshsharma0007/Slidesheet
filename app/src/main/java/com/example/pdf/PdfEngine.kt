@@ -72,106 +72,209 @@ class PdfEngine(private val context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
-    private var activeFile: File? = null
+    private data class SourcePdf(
+        val file: File,
+        val pageCount: Int,
+        val startOffset: Int
+    )
+
+    private val sources = mutableListOf<SourcePdf>()
+    private var totalGlobalPages: Int = 0
+    private var activeSourceIndex: Int = -1
     private var activePfd: ParcelFileDescriptor? = null
     private var activeRenderer: PdfRenderer? = null
 
     /**
-     * Copies the user-selected PDF URI into app cache, validates that it is
-     * non-empty, readable, and not password-protected, and inspects page 0 aspect ratio.
+     * Loads a single PDF URI (delegates to loadPdfs).
      */
-    suspend fun loadPdf(uri: Uri): PdfLoadResult = withContext(pdfDispatcher) {
-        val originalName = queryDisplayName(uri)
-            ?.substringBeforeLast('.')
-            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            ?.trim('_')
-            ?.take(48)
-            ?.ifEmpty { "slides" }
-            ?: "slides"
+    suspend fun loadPdf(uri: Uri): PdfLoadResult = loadPdfs(listOf(uri))
+
+    /**
+     * Copies one or more user-selected PDF URIs into app cache, validates that each
+     * is non-empty, readable, and not password-protected, and indexes their pages
+     * into one continuous page sequence.
+     */
+    suspend fun loadPdfs(uris: List<Uri>): PdfLoadResult = withContext(pdfDispatcher) {
+        if (uris.isEmpty()) {
+            return@withContext PdfLoadResult.Error("Please choose at least one PDF file.")
+        }
 
         val cacheDir = File(context.cacheDir, "picked_pdfs").apply { mkdirs() }
-        val targetFile = File(cacheDir, "current_source.pdf")
 
-        try {
-            val inputStream = context.contentResolver.openInputStream(uri)
-                ?: return@withContext PdfLoadResult.Error(
-                    "Could not open the selected file. Please choose a valid PDF."
-                )
-
-            inputStream.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val copied = input.copyTo(output)
-                    if (copied <= 0L) {
-                        return@withContext PdfLoadResult.Error(
-                            "This PDF file is empty (0 bytes)."
-                        )
-                    }
-                }
-            }
-        } catch (e: SecurityException) {
-            return@withContext PdfLoadResult.Error(
-                "Permission to read this file was denied. Please try choosing it again."
-            )
-        } catch (e: Exception) {
-            return@withContext PdfLoadResult.Error(
-                "Could not copy the selected PDF into temporary storage."
-            )
-        }
-
-        // Release any previous PdfRenderer before opening the new file.
+        // Release any previous PdfRenderer and delete stale cached PDFs before loading new ones.
         closeActiveRendererInternal()
         clearCaches()
+        sources.clear()
+        totalGlobalPages = 0
+        cacheDir.listFiles()?.forEach { it.delete() }
 
-        try {
-            val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = try {
-                PdfRenderer(pfd)
+        var firstOriginalName = "slides"
+        var firstAspect = 16f / 9f
+        var runningOffset = 0
+        val stagedSources = mutableListOf<SourcePdf>()
+
+        for ((index, uri) in uris.withIndex()) {
+            val displayName = queryDisplayName(uri)
+                ?.substringBeforeLast('.')
+                ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                ?.trim('_')
+                ?.take(48)
+                ?.ifEmpty { "slides_${index + 1}" }
+                ?: "slides_${index + 1}"
+
+            if (index == 0) {
+                firstOriginalName = displayName
+            }
+
+            val label = if (uris.size > 1) "PDF #${index + 1} ($displayName)" else "This PDF"
+            val targetFile = File(cacheDir, "source_$index.pdf")
+
+            try {
+                val inputStream = context.contentResolver.openInputStream(uri)
+                    ?: return@withContext PdfLoadResult.Error(
+                        "Could not open $label. Please choose a valid PDF."
+                    )
+
+                inputStream.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val copied = input.copyTo(output)
+                        if (copied <= 0L) {
+                            return@withContext PdfLoadResult.Error(
+                                "$label is empty (0 bytes)."
+                            )
+                        }
+                    }
+                }
+            } catch (e: SecurityException) {
+                return@withContext PdfLoadResult.Error(
+                    "Permission to read $label was denied. Please try choosing it again."
+                )
+            } catch (e: Exception) {
+                return@withContext PdfLoadResult.Error(
+                    "Could not copy $label into temporary storage."
+                )
+            }
+
+            try {
+                val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = try {
+                    PdfRenderer(pfd)
+                } catch (sec: SecurityException) {
+                    pfd.close()
+                    return@withContext PdfLoadResult.Error(
+                        "$label is password protected. Please unlock it first and try again."
+                    )
+                } catch (io: IOException) {
+                    pfd.close()
+                    return@withContext PdfLoadResult.Error(
+                        "$label appears damaged or is not a valid PDF document."
+                    )
+                }
+
+                val pageCount = try {
+                    val count = renderer.pageCount
+                    if (count > 0 && index == 0) {
+                        firstAspect = renderer.openPage(0).use { page ->
+                            if (page.height > 0) page.width.toFloat() / page.height.toFloat() else 16f / 9f
+                        }.coerceIn(0.35f, 3.0f)
+                    }
+                    count
+                } finally {
+                    try {
+                        renderer.close()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        pfd.close()
+                    } catch (_: Exception) {
+                    }
+                }
+
+                if (pageCount <= 0) {
+                    return@withContext PdfLoadResult.Error(
+                        "$label contains no pages."
+                    )
+                }
+
+                stagedSources.add(
+                    SourcePdf(
+                        file = targetFile,
+                        pageCount = pageCount,
+                        startOffset = runningOffset
+                    )
+                )
+                runningOffset += pageCount
             } catch (sec: SecurityException) {
-                pfd.close()
                 return@withContext PdfLoadResult.Error(
-                    "This PDF is password protected. Please unlock it first and try again."
+                    "$label is password protected. Please unlock it first and try again."
                 )
-            } catch (io: IOException) {
-                pfd.close()
+            } catch (e: Exception) {
                 return@withContext PdfLoadResult.Error(
-                    "This file appears damaged or is not a valid PDF document."
+                    "Could not read $label. It may be corrupted or unsupported."
                 )
             }
-
-            val pageCount = renderer.pageCount
-            if (pageCount <= 0) {
-                renderer.close()
-                pfd.close()
-                return@withContext PdfLoadResult.Error(
-                    "This PDF contains no pages."
-                )
-            }
-
-            val aspect = renderer.openPage(0).use { page ->
-                if (page.height > 0) page.width.toFloat() / page.height.toFloat() else 16f / 9f
-            }
-
-            activeFile = targetFile
-            activePfd = pfd
-            activeRenderer = renderer
-
-            PdfLoadResult.Success(
-                LoadedPdfInfo(
-                    cachedFile = targetFile,
-                    originalName = originalName,
-                    pageCount = pageCount,
-                    slideAspect = aspect.coerceIn(0.35f, 3.0f)
-                )
-            )
-        } catch (sec: SecurityException) {
-            PdfLoadResult.Error(
-                "This PDF is password protected. Please unlock it first and try again."
-            )
-        } catch (e: Exception) {
-            PdfLoadResult.Error(
-                "Could not read this PDF. It may be corrupted or unsupported."
-            )
         }
+
+        sources.addAll(stagedSources)
+        totalGlobalPages = runningOffset
+
+        val combinedName = if (uris.size == 1) {
+            firstOriginalName
+        } else {
+            "${firstOriginalName}_plus_${uris.size - 1}"
+        }
+
+        PdfLoadResult.Success(
+            LoadedPdfInfo(
+                cachedFile = stagedSources.first().file,
+                originalName = combinedName,
+                pageCount = totalGlobalPages,
+                slideAspect = firstAspect
+            )
+        )
+    }
+
+    /**
+     * Maps a global page index (0 until totalGlobalPages) to (sourceIndex, localPageIndex).
+     */
+    private fun resolveSourcePage(globalPageIndex: Int): Pair<Int, Int>? {
+        if (globalPageIndex < 0 || globalPageIndex >= totalGlobalPages) return null
+        for (i in sources.indices) {
+            val src = sources[i]
+            val local = globalPageIndex - src.startOffset
+            if (local >= 0 && local < src.pageCount) {
+                return i to local
+            }
+        }
+        return null
+    }
+
+    /**
+     * Lazily opens the PdfRenderer for the requested source PDF (closing the previous
+     * one if different) so even 10-20+ uploaded PDFs never exhaust file descriptors.
+     */
+    private fun openPageForGlobalIndex(globalPageIndex: Int): PdfRenderer.Page? {
+        val (srcIdx, localIdx) = resolveSourcePage(globalPageIndex) ?: return null
+        val renderer = if (activeSourceIndex == srcIdx && activeRenderer != null) {
+            activeRenderer
+        } else {
+            closeActiveRendererInternal()
+            val file = sources[srcIdx].file
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val newRenderer = try {
+                PdfRenderer(pfd)
+            } catch (e: Exception) {
+                pfd.close()
+                throw e
+            }
+            activeSourceIndex = srcIdx
+            activePfd = pfd
+            activeRenderer = newRenderer
+            newRenderer
+        } ?: return null
+
+        if (localIdx < 0 || localIdx >= renderer.pageCount) return null
+        return renderer.openPage(localIdx)
     }
 
     /**
@@ -184,13 +287,11 @@ class PdfEngine(private val context: Context) {
         val cacheKey = "thumb_${pdfPageIndex}_$targetWidthPx"
         thumbCache.get(cacheKey)?.let { if (!it.isRecycled) return@withContext it }
 
-        val renderer = activeRenderer ?: return@withContext null
-        if (pdfPageIndex < 0 || pdfPageIndex >= renderer.pageCount) return@withContext null
-
         try {
-            val bitmap = renderer.openPage(pdfPageIndex).use { page ->
-                val aspect = if (page.height > 0) {
-                    page.width.toFloat() / page.height.toFloat()
+            val page = openPageForGlobalIndex(pdfPageIndex) ?: return@withContext null
+            val bitmap = page.use { p ->
+                val aspect = if (p.height > 0) {
+                    p.width.toFloat() / p.height.toFloat()
                 } else {
                     16f / 9f
                 }
@@ -198,7 +299,7 @@ class PdfEngine(private val context: Context) {
                 val h = (w / aspect).roundToInt().coerceIn(80, 640)
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 bmp
             }
             thumbCache.put(cacheKey, bitmap)
@@ -244,7 +345,6 @@ class PdfEngine(private val context: Context) {
         val canvas = Canvas(sheetBmp)
 
         val startIdx = pageIndex * layout.perPage
-        val renderer = activeRenderer
 
         for (slot in layout.slots) {
             coroutineContext.ensureActive()
@@ -270,13 +370,13 @@ class PdfEngine(private val context: Context) {
                 }
 
                 is SheetItem.Slide -> {
-                    if (renderer != null && item.pdfPageIndex in 0 until renderer.pageCount) {
+                    if (item.pdfPageIndex in 0 until totalGlobalPages) {
                         val slideW = destRectF.width().roundToInt().coerceAtLeast(16)
                         val slideH = destRectF.height().roundToInt().coerceAtLeast(16)
                         val slideBmp = Bitmap.createBitmap(slideW, slideH, Bitmap.Config.ARGB_8888)
                         slideBmp.eraseColor(Color.WHITE)
                         try {
-                            renderer.openPage(item.pdfPageIndex).use { page ->
+                            openPageForGlobalIndex(item.pdfPageIndex)?.use { page ->
                                 page.render(
                                     slideBmp,
                                     null,
@@ -346,8 +446,9 @@ class PdfEngine(private val context: Context) {
         outputSettings: OutputSettings,
         onProgress: (currentSlide: Int, totalSlides: Int) -> Unit
     ): ExportOutput = withContext(pdfDispatcher) {
-        val renderer = activeRenderer
-            ?: throw IOException("Source PDF is no longer open. Please choose the PDF again.")
+        if (sources.isEmpty() || totalGlobalPages == 0) {
+            throw IOException("Source PDF is no longer open. Please choose the PDF again.")
+        }
 
         val totalSlides = finalItems.size
         if (totalSlides == 0) {
@@ -417,7 +518,7 @@ class PdfEngine(private val context: Context) {
                         }
 
                         is SheetItem.Slide -> {
-                            if (item.pdfPageIndex in 0 until renderer.pageCount) {
+                            if (item.pdfPageIndex in 0 until totalGlobalPages) {
                                 val bmp = Bitmap.createBitmap(
                                     targetSlidePixelW,
                                     targetSlidePixelH,
@@ -425,7 +526,7 @@ class PdfEngine(private val context: Context) {
                                 )
                                 bmp.eraseColor(Color.WHITE)
                                 try {
-                                    renderer.openPage(item.pdfPageIndex).use { srcPage ->
+                                    openPageForGlobalIndex(item.pdfPageIndex)?.use { srcPage ->
                                         srcPage.render(
                                             bmp,
                                             null,
@@ -525,6 +626,7 @@ class PdfEngine(private val context: Context) {
         } catch (_: Exception) {
         }
         activePfd = null
+        activeSourceIndex = -1
     }
 
     fun release() {
