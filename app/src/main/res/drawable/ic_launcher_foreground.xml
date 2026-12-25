@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp white A4 sheet -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26 L74,26 C76.76,26 79,28.24 79,31 L79,77 C79,79.76 76.76,82 74,82 L34,82 C31.24,82 29,79.76 29,77 L29,31 C29,28.24 31.24,26 34,26 Z" />
+    <!-- Top left dark slide slot (before) -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M36,33 L52,33 C53.1,33 54,33.9 54,35 L54,48 C54,49.1 53.1,50 52,50 L36,50 C34.9,50 34,49.1 34,48 L34,35 C34,33.9 34.9,33 36,33 Z" />
+    <!-- White chalk lines inside dark slide -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37.5,38 L49.5,38 L49.5,40 L37.5,40 Z M37.5,43 L46,43 L46,45 L37.5,45 Z" />
+    <!-- Top right white clean slide slot (after) -->
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M58,33 L72,33 C73.1,33 74,33.9 74,35 L74,48 C74,49.1 73.1,50 72,50 L58,50 C56.9,50 56,49.1 56,48 L56,35 C56,33.9 56.9,33 58,33 Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M59,38 L70.5,38 L70.5,40 L59,40 Z M59,43 L67,43 L67,45 L59,45 Z" />
+    <!-- Middle clean slide slots -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M36,54 L52,54 C53.1,54 54,54.9 54,56 L54,69 C54,70.1 53.1,71 52,71 L36,71 C34.9,71 34,70.1 34,69 L34,56 C34,54.9 34.9,54 36,54 Z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M37.5,59 L50,59 L50,61 L37.5,61 Z M37.5,64 L45.5,64 L45.5,66 L37.5,66 Z" />
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M58,54 L72,54 C73.1,54 74,54.9 74,56 L74,69 C74,70.1 73.1,71 72,71 L58,71 C56.9,71 56,70.1 56,69 L56,56 C56,54.9 56.9,54 58,54 Z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M59,59 L70.5,59 L70.5,61 L59,61 Z M59,64 L66.5,64 L66.5,66 L59,66 Z" />
+    <!-- Footer line -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M45,75 L63,75 C63.8,75 64.5,75.6 64.5,76.5 C64.5,77.4 63.8,78 63,78 L45,78 C44.2,78 43.5,77.4 43.5,76.5 C43.5,75.6 44.2,75 45,75 Z" />
+</vector>

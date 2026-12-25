@@ -1,0 +1,6 @@
+{
+  "name": "SlideSheet",
+  "description": "Convert dark lecture slide PDFs into clean, white-background, ink-saving printable A4 sheets entirely on device.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

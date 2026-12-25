@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">SlideSheet</string>
+    <string name="home_tagline">Turn dark lecture slides into clean, ink-saving printable A4 sheets.</string>
+    <string name="choose_pdf">Choose PDF</string>
+    <string name="step_edit_pages">Edit Pages</string>
+    <string name="step_choose_layout">Choose Layout</string>
+    <string name="step_preview_save">Preview &amp; Save</string>
+    <string name="quick_note">Quick Note</string>
+    <string name="build_and_save_pdf">Build &amp; Save PDF</string>
+</resources>

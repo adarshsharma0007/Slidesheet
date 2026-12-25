@@ -1,0 +1,241 @@
+package com.example
+
+import com.example.model.CleanLevel
+import com.example.model.ColorMode
+import com.example.model.ColourFix
+import com.example.model.LayoutConfig
+import com.example.model.PageOrientation
+import com.example.model.SLIDE_SHEET_TEMPLATES
+import com.example.model.SheetItem
+import com.example.model.SlideOrder
+import com.example.pdf.LayoutEngine
+import com.example.pdf.PixelProcessor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class SlideSheetUnitTest {
+
+    private val aspect16x9 = 16f / 9f
+
+    @Test
+    fun templatesMatchExactA4DimensionsFor16x9Slides() {
+        val expected = mapOf(
+            1 to Pair(28.1f, 15.8f),
+            2 to Pair(19.4f, 10.9f),
+            3 to Pair(15.8f, 8.9f),
+            4 to Pair(13.2f, 7.4f),
+            5 to Pair(13.9f, 7.8f),
+            6 to Pair(11.6f, 6.6f),
+            7 to Pair(10.6f, 6.0f),
+            8 to Pair(9.5f, 5.3f),
+            9 to Pair(9.5f, 5.3f),
+            10 to Pair(9.2f, 5.2f)
+        )
+
+        for (template in SLIDE_SHEET_TEMPLATES) {
+            val layout = LayoutEngine.computePageLayout(template.config, aspect16x9)
+            val exp = expected.getValue(template.id)
+            assertEquals("Template ${template.id} width cm", exp.first, layout.drawWidthCm, 0.15f)
+            assertEquals("Template ${template.id} height cm", exp.second, layout.drawHeightCm, 0.15f)
+
+            // Verify exact A4 point dimensions
+            if (template.config.orientation == PageOrientation.PORTRAIT) {
+                assertEquals(595f, layout.pageWidthPt, 0.01f)
+                assertEquals(842f, layout.pageHeightPt, 0.01f)
+            } else {
+                assertEquals(842f, layout.pageWidthPt, 0.01f)
+                assertEquals(595f, layout.pageHeightPt, 0.01f)
+            }
+
+            // Verify aspect ratio preserved (no stretch or crop)
+            for (slot in layout.slots) {
+                val ratio = slot.rectMm.width / slot.rectMm.height
+                assertEquals("Template ${template.id} aspect ratio", aspect16x9, ratio, 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun pageCountMathFor17SlidesRemove2() {
+        val items = MutableList<SheetItem>(17) { idx ->
+            SheetItem.Slide(pdfPageIndex = idx, removed = idx == 0 || idx == 1)
+        }
+        val finalCount = items.count { it !is SheetItem.Slide || !it.removed }
+        assertEquals(15, finalCount)
+
+        val t3 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 3 }.config, aspect16x9)
+        assertEquals(5, t3.pageCount(finalCount))
+
+        val t9 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 9 }.config, aspect16x9)
+        assertEquals(2, t9.pageCount(finalCount))
+    }
+
+    @Test
+    fun blankSlideInsertedAtExactPosition() {
+        val list = mutableListOf<SheetItem>(
+            SheetItem.Slide(0),
+            SheetItem.Slide(1),
+            SheetItem.Slide(2)
+        )
+        val blank = SheetItem.Blank(id = "b1")
+        list.add(2, blank)
+        assertEquals(listOf("slide_0", "slide_1", "blank_b1", "slide_2"), list.map { it.itemKey })
+    }
+
+    @Test
+    fun rowWiseAndColumnWiseOrderingAreCorrect() {
+        val rowConfig = LayoutConfig(rows = 3, cols = 2, order = SlideOrder.ROW_WISE)
+        val rowLayout = LayoutEngine.computePageLayout(rowConfig, aspect16x9)
+        assertEquals(0, rowLayout.slots[1].row)
+        assertEquals(1, rowLayout.slots[1].col)
+
+        val colConfig = LayoutConfig(rows = 3, cols = 2, order = SlideOrder.COLUMN_WISE)
+        val colLayout = LayoutEngine.computePageLayout(colConfig, aspect16x9)
+        assertEquals(1, colLayout.slots[1].row)
+        assertEquals(0, colLayout.slots[1].col)
+    }
+
+    @Test
+    fun notesBoxPresentForTemplates4_6_8() {
+        val t4 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 4 }.config, aspect16x9)
+        assertNotNull(t4.notesBoxMm)
+        assertEquals(40f, t4.notesBoxMm!!.height, 0.5f)
+
+        val t6 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 6 }.config, aspect16x9)
+        assertNotNull(t6.notesBoxMm)
+        assertTrue(t6.notesBoxMm!!.left > t6.slots.first().rectMm.right)
+
+        val t8 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 8 }.config, aspect16x9)
+        assertNotNull(t8.notesBoxMm)
+        // Template 8 packs rows tightly at the top so the Quick Note box fills > 90mm below
+        assertTrue(t8.notesBoxMm!!.height > 90f)
+    }
+
+    @Test
+    fun blackBackgroundBecomesPureWhiteAndAllInkColoursAreDarkInBwMode() {
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val yellow = 0xFFFFFF00.toInt()
+        val green = 0xFF00FF00.toInt()
+        val orange = 0xFFFF8800.toInt()
+        val red = 0xFFFF0000.toInt()
+        val blue = 0xFF0088FF.toInt()
+
+        // Pad with mostly black pixels so median Y < 128 -> DARK slide
+        val pixels = IntArray(64) { black }
+        pixels[0] = white
+        pixels[1] = yellow
+        pixels[2] = green
+        pixels[3] = orange
+        pixels[4] = red
+        pixels[5] = blue
+
+        assertTrue(PixelProcessor.detectIsDark(pixels))
+
+        PixelProcessor.processPixelsInPlace(
+            pixels = pixels,
+            width = 8,
+            height = 8,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.NORMAL
+        )
+
+        // Black background pixel must be pure white
+        assertEquals(0xFFFFFFFF.toInt(), pixels[20])
+
+        // Every coloured handwriting pixel must be pure black (max channel = 255 >= 150)
+        for (idx in 0..5) {
+            val gray = pixels[idx] and 0xFF
+            assertEquals("Colour ink index $idx should be crisp black on white", 0, gray)
+        }
+    }
+
+    @Test
+    fun deepCleanRemovesIsolatedSpecksUnder4Pixels() {
+        // 10x10 mostly dark background with:
+        // - 2-pixel speck at (1,1) and (1,2) -> MUST be erased to white
+        // - 4-pixel stroke at (6,6),(6,7),(7,6),(7,7) -> MUST remain black
+        val w = 10
+        val h = 10
+        val pixels = IntArray(w * h) { 0xFF000000.toInt() }
+        pixels[1 * w + 1] = 0xFFFFFFFF.toInt()
+        pixels[1 * w + 2] = 0xFFFFFFFF.toInt()
+
+        pixels[6 * w + 6] = 0xFFFFFFFF.toInt()
+        pixels[6 * w + 7] = 0xFFFFFFFF.toInt()
+        pixels[7 * w + 6] = 0xFFFFFFFF.toInt()
+        pixels[7 * w + 7] = 0xFFFFFFFF.toInt()
+
+        PixelProcessor.processPixelsInPlace(
+            pixels = pixels,
+            width = w,
+            height = h,
+            colourFix = ColourFix.INVERT,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.DEEP
+        )
+
+        assertEquals(0xFFFFFFFF.toInt(), pixels[1 * w + 1])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[1 * w + 2])
+        assertEquals(0xFF000000.toInt(), pixels[6 * w + 6])
+        assertEquals(0xFF000000.toInt(), pixels[7 * w + 7])
+    }
+
+    @Test
+    fun colourModeDarkSlideMakesBlackWhiteAndPreservesHue() {
+        val pixels = IntArray(64) { 0xFF080808.toInt() }
+        pixels[0] = 0xFFFFE040.toInt() // bright yellow stroke
+        pixels[1] = 0xFF00FF60.toInt() // bright green stroke
+
+        PixelProcessor.processPixelsInPlace(
+            pixels = pixels,
+            width = 8,
+            height = 8,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.COLOUR,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.NORMAL
+        )
+
+        // Near-black background becomes pure white
+        assertEquals(0xFFFFFFFF.toInt(), pixels[20])
+
+        // Yellow stroke retains dominant red/green over blue and is darkened if bright colourful
+        val yPx = pixels[0]
+        val yr = (yPx ushr 16) and 0xFF
+        val yg = (yPx ushr 8) and 0xFF
+        val yb = yPx and 0xFF
+        assertTrue("Yellow stroke should stay warm/readable", yr > yb && yg > yb)
+
+        // Green stroke keeps green dominance
+        val gPx = pixels[1]
+        val gr = (gPx ushr 16) and 0xFF
+        val gg = (gPx ushr 8) and 0xFF
+        val gb = gPx and 0xFF
+        assertTrue("Green stroke should stay green", gg > gr && gg > gb)
+    }
+
+    @Test
+    fun keepOriginalDoesNotModifyColourModePixels() {
+        val sample = 0xFF123456.toInt()
+        val pixels = IntArray(16) { sample }
+        PixelProcessor.processPixelsInPlace(
+            pixels = pixels,
+            width = 4,
+            height = 4,
+            colourFix = ColourFix.KEEP,
+            colorMode = ColorMode.COLOUR,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.DEEP
+        )
+        assertEquals(sample, pixels[0])
+        assertFalse(abs(0) > 1)
+    }
+}
