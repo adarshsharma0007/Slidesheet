@@ -91,7 +91,7 @@ data class LayoutConfig(
     val marginMm: Float = DEFAULT_MARGIN_MM,
     val gapMm: Float = DEFAULT_GAP_MM,
     val footerMm: Float = DEFAULT_FOOTER_MM,
-    val order: SlideOrder = SlideOrder.ROW_WISE,
+    val order: SlideOrder = SlideOrder.COLUMN_WISE,
     val showPageNumbers: Boolean = true,
     val notesArea: NotesArea = NotesArea.NONE,
     val fixedNotesHeightMm: Float = 40f,

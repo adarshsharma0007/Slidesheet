@@ -100,6 +100,52 @@ class SlideSheetUnitTest {
     }
 
     @Test
+    fun defaultTemplatesArrangeSlidesVerticallyTopToBottomWithinA4Bounds() {
+        for (template in SLIDE_SHEET_TEMPLATES) {
+            val layout = LayoutEngine.computePageLayout(template.config, aspect16x9)
+            assertEquals("Template ${template.id} default order", SlideOrder.COLUMN_WISE, template.config.order)
+
+            val rows = template.config.rows
+            val slots = layout.slots
+
+            // First slide starts at top-left (row 0, col 0)
+            assertEquals("Template ${template.id} first row", 0, slots[0].row)
+            assertEquals("Template ${template.id} first col", 0, slots[0].col)
+
+            // Every subsequent slide in a column sits directly below the previous slide
+            for (i in 1 until slots.size) {
+                val prev = slots[i - 1]
+                val curr = slots[i]
+                if (curr.col == prev.col) {
+                    assertEquals("Template ${template.id} aligned left", prev.rectMm.left, curr.rectMm.left, 0.01f)
+                    assertEquals("Template ${template.id} next row", prev.row + 1, curr.row)
+                    assertTrue(
+                        "Template ${template.id} slide $i must be below slide ${i - 1} without overlap",
+                        curr.rectMm.top >= prev.rectMm.bottom + template.config.gapMm - 0.01f
+                    )
+                } else {
+                    assertEquals("Template ${template.id} new column starts at row 0", 0, curr.row)
+                    assertEquals("Template ${template.id} top aligns with row 0", slots[0].rectMm.top, curr.rectMm.top, 0.01f)
+                }
+            }
+
+            // All slides fit inside A4 margins and boundaries with zero overlap
+            val m = template.config.marginMm
+            for (i in slots.indices) {
+                val r = slots[i].rectMm
+                assertTrue(r.left >= m - 0.01f)
+                assertTrue(r.top >= m - 0.01f)
+                assertTrue(r.right <= layout.pageWidthMm - m + 0.01f)
+                assertTrue(r.bottom <= layout.pageHeightMm - m + 0.01f)
+            }
+            if (rows >= 2) {
+                assertEquals(slots[0].col, slots[1].col)
+                assertTrue(slots[1].rectMm.top > slots[0].rectMm.bottom)
+            }
+        }
+    }
+
+    @Test
     fun notesBoxPresentForTemplates4_6_8() {
         val t4 = LayoutEngine.computePageLayout(SLIDE_SHEET_TEMPLATES.first { it.id == 4 }.config, aspect16x9)
         assertNotNull(t4.notesBoxMm)
