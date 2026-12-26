@@ -22,25 +22,46 @@ object PixelProcessor {
     private const val MIN_COMPONENT_PIXELS = 4
 
     /**
-     * Detects whether the image has a predominantly dark background by sampling
-     * every 8th pixel and comparing the median luminance Y against 128.
+     * Detects whether the image has a predominantly dark background by computing
+     * the median luminance Y of the outer 3% border (< 128 = DARK).
      */
-    fun detectIsDark(pixels: IntArray): Boolean {
+    fun detectIsDark(pixels: IntArray, width: Int = 0, height: Int = 0): Boolean {
         if (pixels.isEmpty()) return false
         val hist = IntArray(256)
         var count = 0
-        var i = 0
-        val len = pixels.size
-        while (i < len) {
-            val c = pixels[i]
-            val r = (c ushr 16) and 0xFF
-            val g = (c ushr 8) and 0xFF
-            val b = c and 0xFF
-            val y = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
-            hist[y]++
-            count++
-            i += SAMPLE_STRIDE
+
+        if (width > 0 && height > 0 && pixels.size >= width * height) {
+            val borderX = max(1, (width * 0.03f).roundToInt())
+            val borderY = max(1, (height * 0.03f).roundToInt())
+            for (y in 0 until height) {
+                val isBorderY = y < borderY || y >= height - borderY
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    if (!isBorderY && x >= borderX && x < width - borderX) continue
+                    val c = pixels[rowOffset + x]
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    val yLum = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
+                    hist[yLum]++
+                    count++
+                }
+            }
+        } else {
+            var i = 0
+            val len = pixels.size
+            while (i < len) {
+                val c = pixels[i]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val yLum = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
+                hist[yLum]++
+                count++
+                i += SAMPLE_STRIDE
+            }
         }
+
         if (count == 0) return false
         val half = count / 2
         var running = 0
@@ -114,36 +135,13 @@ object PixelProcessor {
 
         val isDark = when (colourFix) {
             ColourFix.INVERT -> true
-            ColourFix.AUTO -> detectIsDark(pixels)
+            ColourFix.AUTO -> detectIsDark(pixels, width, height)
             ColourFix.KEEP -> return
         }
 
         when (colorMode) {
             ColorMode.BW -> {
-                if (isDark && cleanLevel == CleanLevel.DEEP) {
-                    applyDarkDeepCleanBw(pixels, width, height)
-                } else {
-                    val low = cleanLevel.lowThreshold
-                    val high = cleanLevel.highThreshold
-                    val invRange = 1f / (high - low).coerceAtLeast(1f)
-                    for (i in pixels.indices) {
-                        val c = pixels[i]
-                        val r = (c ushr 16) and 0xFF
-                        val g = (c ushr 8) and 0xFF
-                        val b = c and 0xFF
-                        val s = if (isDark) {
-                            max(r, max(g, b))
-                        } else {
-                            255 - min(r, min(g, b))
-                        }
-                        val t = ((s - low) * invRange).coerceIn(0f, 1f)
-                        val gray = (255f * (1f - t)).roundToInt().coerceIn(0, 255)
-                        pixels[i] = (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
-                    }
-                    if (cleanLevel == CleanLevel.DEEP) {
-                        removeIsolatedSpecks(pixels, width, height)
-                    }
-                }
+                applyBwWithLightPanels(pixels, width, height, isDark, cleanLevel)
             }
 
             ColorMode.COLOUR -> {
@@ -196,12 +194,20 @@ object PixelProcessor {
     }
 
     /**
-     * Deep Clean for dark slides in B&W mode:
-     * Preserves photos, illustrations, logos, and filled banners in natural
-     * grayscale (not inverted), while cleaning the slide background and
-     * handwriting with the exact Normal Clean formula.
+     * B&W background removal supporting light panels on dark (or light) slides
+     * for BOTH Normal Clean and Deep Clean:
+     * - Inside a light panel bounding rect: gray = clamp((Y - 30) * 255 / 195, 0, 255)
+     * - Outside panels on a DARK slide: max(R,G,B) formula (Normal Clean), plus
+     *   Deep Clean picture detection applied strictly outside panels.
+     * - Outside panels on a LIGHT slide: existing 255 - min(R,G,B) formula.
      */
-    private fun applyDarkDeepCleanBw(pixels: IntArray, width: Int, height: Int) {
+    private fun applyBwWithLightPanels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        isDark: Boolean,
+        cleanLevel: CleanLevel
+    ) {
         if (width <= 0 || height <= 0) return
 
         // Work on an 800 px wide copy for consistent detection across preview & export.
@@ -224,41 +230,222 @@ object PixelProcessor {
             scaled
         }
 
-        val pictureMaskWork = buildDeepCleanPictureMask(workPixels, workW, workH)
+        // Step 2: Detect light panels (Y > 140, open 0.7%, fill holes, area >= 8%, fill >= 75% bbox).
+        val panelMaskWork = findLightPanelMask(workPixels, workW, workH)
 
-        val low = CleanLevel.NORMAL.lowThreshold
-        val high = CleanLevel.NORMAL.highThreshold
+        // Deep Clean picture detection applies ONLY outside light panels on DARK slides.
+        val pictureMaskWork = if (isDark && cleanLevel == CleanLevel.DEEP) {
+            buildDeepCleanPictureMask(workPixels, workW, workH, excludePanelMask = panelMaskWork)
+        } else {
+            null
+        }
+
+        // On DARK slides outside panels, always use the Normal Clean max(R,G,B) formula.
+        val low = if (isDark) CleanLevel.NORMAL.lowThreshold else cleanLevel.lowThreshold
+        val high = if (isDark) CleanLevel.NORMAL.highThreshold else cleanLevel.highThreshold
         val invRange = 1f / (high - low).coerceAtLeast(1f)
 
-        // Step 5 (scale mask to full size) + Step 6 (inside natural gray, outside Normal Clean).
-        val fullSizeMask = BooleanArray(width * height)
+        val total = width * height
+        val excludeFromSpecks = if (cleanLevel == CleanLevel.DEEP) BooleanArray(total) else null
+
         for (y in 0 until height) {
             val maskY = ((y.toLong() * workH) / height).toInt().coerceIn(0, workH - 1)
             val maskRow = maskY * workW
             val rowOffset = y * width
             for (x in 0 until width) {
                 val maskX = ((x.toLong() * workW) / width).toInt().coerceIn(0, workW - 1)
+                val mIdx = maskRow + maskX
                 val idx = rowOffset + x
                 val c = pixels[idx]
                 val r = (c ushr 16) and 0xFF
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
 
-                val gray = if (pictureMaskWork[maskRow + maskX]) {
-                    fullSizeMask[idx] = true
-                    val lum = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
-                    if (lum > 220) 255 else lum
-                } else {
-                    val s = max(r, max(g, b))
-                    val t = ((s - low) * invRange).coerceIn(0f, 1f)
-                    (255f * (1f - t)).roundToInt().coerceIn(0, 255)
+                val gray = when {
+                    panelMaskWork[mIdx] -> {
+                        if (excludeFromSpecks != null) excludeFromSpecks[idx] = true
+                        val yLum = 0.299f * r + 0.587f * g + 0.114f * b
+                        (((yLum - 30f) * 255f) / 195f).roundToInt().coerceIn(0, 255)
+                    }
+
+                    pictureMaskWork != null && pictureMaskWork[mIdx] -> {
+                        if (excludeFromSpecks != null) excludeFromSpecks[idx] = true
+                        val lum = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
+                        if (lum > 220) 255 else lum
+                    }
+
+                    else -> {
+                        val s = if (isDark) {
+                            max(r, max(g, b))
+                        } else {
+                            255 - min(r, min(g, b))
+                        }
+                        val t = ((s - low) * invRange).coerceIn(0f, 1f)
+                        (255f * (1f - t)).roundToInt().coerceIn(0, 255)
+                    }
                 }
                 pixels[idx] = (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
             }
         }
 
-        // Keep small-speck removal outside the picture mask only.
-        removeIsolatedSpecks(pixels, width, height, excludeMask = fullSizeMask)
+        if (cleanLevel == CleanLevel.DEEP) {
+            removeIsolatedSpecks(pixels, width, height, excludeMask = excludeFromSpecks)
+        }
+    }
+
+    /**
+     * Finds light rectangular panels on the working copy:
+     * - Mask Y > 140
+     * - Morphological opening with radius 0.7% of width
+     * - 8-connected regions with interior holes filled
+     * - Panel criteria: filled area >= 8% of slide AND >= 75% of bounding box
+     * - Marks the full bounding rectangle of each qualifying panel.
+     */
+    internal fun findLightPanelMask(
+        workPixels: IntArray,
+        workW: Int,
+        workH: Int
+    ): BooleanArray {
+        val total = workW * workH
+        val panelMask = BooleanArray(total)
+        if (total == 0 || workPixels.size < total) return panelMask
+
+        val lightMask = BooleanArray(total)
+        for (i in 0 until total) {
+            val c = workPixels[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            val yLum = 0.299f * r + 0.587f * g + 0.114f * b
+            lightMask[i] = yLum > 140f
+        }
+
+        val openRadius = max(1, (workW * 0.007f).roundToInt())
+        val eroded = erodeSeparable(lightMask, workW, workH, openRadius)
+        val opened = dilateSeparable(eroded, workW, workH, openRadius)
+
+        val labels = IntArray(total)
+        val minArea = total * 0.08f
+        var currentLabel = 0
+        var bfsQueue = IntArray(256)
+
+        for (start in 0 until total) {
+            if (!opened[start] || labels[start] != 0) continue
+            currentLabel++
+            val label = currentLabel
+
+            var head = 0
+            var tail = 0
+            labels[start] = label
+            bfsQueue[tail++] = start
+
+            var minX = start % workW
+            var maxX = minX
+            var minY = start / workW
+            var maxY = minY
+
+            while (head < tail) {
+                val curr = bfsQueue[head++]
+                val cx = curr % workW
+                val cy = curr / workW
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+
+                val yMin = if (cy > 0) cy - 1 else 0
+                val yMax = if (cy + 1 < workH) cy + 1 else workH - 1
+                val xMin = if (cx > 0) cx - 1 else 0
+                val xMax = if (cx + 1 < workW) cx + 1 else workW - 1
+                for (ny in yMin..yMax) {
+                    val rowOffset = ny * workW
+                    for (nx in xMin..xMax) {
+                        val ni = rowOffset + nx
+                        if (!opened[ni] || labels[ni] != 0) continue
+                        labels[ni] = label
+                        if (tail == bfsQueue.size) {
+                            bfsQueue = bfsQueue.copyOf(bfsQueue.size * 2)
+                        }
+                        bfsQueue[tail++] = ni
+                    }
+                }
+            }
+
+            val boxW = maxX - minX + 1
+            val boxH = maxY - minY + 1
+            val boxArea = boxW.toLong() * boxH.toLong()
+            if (boxArea < minArea) continue
+
+            // Fill interior holes via exterior 4-connected flood fill on 1-px padded bounding box.
+            val padW = boxW + 2
+            val padH = boxH + 2
+            val exterior = BooleanArray(padW * padH)
+            var extQueue = IntArray(max(64, padW * 2 + padH * 2))
+            var eHead = 0
+            var eTail = 0
+            exterior[0] = true
+            extQueue[eTail++] = 0
+
+            while (eHead < eTail) {
+                val pIdx = extQueue[eHead++]
+                val px = pIdx % padW
+                val py = pIdx / padW
+
+                if (px > 0) {
+                    val ni = pIdx - 1
+                    if (!exterior[ni] && isNotRegionLabel(px - 1, py, minX, minY, boxW, boxH, workW, labels, label)) {
+                        exterior[ni] = true
+                        if (eTail == extQueue.size) extQueue = extQueue.copyOf(extQueue.size * 2)
+                        extQueue[eTail++] = ni
+                    }
+                }
+                if (px + 1 < padW) {
+                    val ni = pIdx + 1
+                    if (!exterior[ni] && isNotRegionLabel(px + 1, py, minX, minY, boxW, boxH, workW, labels, label)) {
+                        exterior[ni] = true
+                        if (eTail == extQueue.size) extQueue = extQueue.copyOf(extQueue.size * 2)
+                        extQueue[eTail++] = ni
+                    }
+                }
+                if (py > 0) {
+                    val ni = pIdx - padW
+                    if (!exterior[ni] && isNotRegionLabel(px, py - 1, minX, minY, boxW, boxH, workW, labels, label)) {
+                        exterior[ni] = true
+                        if (eTail == extQueue.size) extQueue = extQueue.copyOf(extQueue.size * 2)
+                        extQueue[eTail++] = ni
+                    }
+                }
+                if (py + 1 < padH) {
+                    val ni = pIdx + padW
+                    if (!exterior[ni] && isNotRegionLabel(px, py + 1, minX, minY, boxW, boxH, workW, labels, label)) {
+                        exterior[ni] = true
+                        if (eTail == extQueue.size) extQueue = extQueue.copyOf(extQueue.size * 2)
+                        extQueue[eTail++] = ni
+                    }
+                }
+            }
+
+            var filledArea = 0L
+            for (by in 0 until boxH) {
+                val extRow = (by + 1) * padW
+                for (bx in 0 until boxW) {
+                    if (!exterior[extRow + bx + 1]) filledArea++
+                }
+            }
+
+            val fillRatio = filledArea.toFloat() / boxArea.toFloat()
+            if (filledArea >= minArea && fillRatio >= 0.75f) {
+                // Mark the entire bounding rectangle as a light panel.
+                for (wy in minY..maxY) {
+                    val rowOffset = wy * workW
+                    for (wx in minX..maxX) {
+                        panelMask[rowOffset + wx] = true
+                    }
+                }
+            }
+        }
+
+        return panelMask
     }
 
     /**
@@ -273,7 +460,8 @@ object PixelProcessor {
     internal fun buildDeepCleanPictureMask(
         workPixels: IntArray,
         workW: Int,
-        workH: Int
+        workH: Int,
+        excludePanelMask: BooleanArray? = null
     ): BooleanArray {
         val total = workW * workH
         val empty = BooleanArray(total)
@@ -331,10 +519,11 @@ object PixelProcessor {
         val bgG = if (avgCount > 0L) (sumG / avgCount).toInt() else 0
         val bgB = if (avgCount > 0L) (sumB / avgCount).toInt() else 0
 
-        // Foreground mask: Euclidean RGB distance > 60 (distSq > 3600).
+        // Foreground mask: Euclidean RGB distance > 60 (distSq > 3600), strictly outside light panels.
         val distSqThreshold = 60 * 60
         val fgMask = BooleanArray(total)
         for (i in 0 until total) {
+            if (excludePanelMask != null && excludePanelMask[i]) continue
             val c = workPixels[i]
             val dr = ((c ushr 16) and 0xFF) - bgR
             val dg = ((c ushr 8) and 0xFF) - bgG

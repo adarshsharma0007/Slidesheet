@@ -381,4 +381,83 @@ class SlideSheetUnitTest {
         assertEquals(0xFFFFFFFF.toInt(), deepPixels[400 * w + 400])
         assertEquals(0xFFFFFFFF.toInt(), deepPixels[400 * w + 401])
     }
+
+    @Test
+    fun darkSlideWithLightPanelPreservesPanelAndWhitensMarginsInBothModes() {
+        val w = 800
+        val h = 450
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val original = IntArray(w * h) { black }
+
+        // Large light infographic/table panel covering > 55% of slide (so WHOLE-slide median is LIGHT,
+        // while outer 3% border median is BLACK -> MUST be detected as DARK!)
+        for (y in 35 until 415) {
+            for (x in 80 until 720) {
+                original[y * w + x] = when {
+                    y in 195..205 && x in 200..400 -> 0xFF141414.toInt() // dark text inside row (Y = 20)
+                    y in 180..220 && x in 100..700 -> 0xFFB0B0B0.toInt() // highlighted table row (Y = 176)
+                    y in 260..320 && x in 140..300 -> 0xFF828282.toInt() // medium gray diagram box (Y = 130)
+                    else -> 0xFFE6E6E6.toInt()                           // light panel paper (Y = 230)
+                }
+            }
+        }
+
+        // Thin white handwriting outside panel on black margin at (30, 200)
+        for (y in 198..200) {
+            for (x in 28..58) original[y * w + x] = white
+        }
+
+        assertTrue("Outer 3% border is black, so slide MUST be detected as DARK",
+            PixelProcessor.detectIsDark(original, w, h))
+
+        val normalPixels = original.copyOf()
+        val deepPixels = original.copyOf()
+
+        PixelProcessor.processPixelsInPlace(
+            pixels = normalPixels,
+            width = w,
+            height = h,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.NORMAL
+        )
+        PixelProcessor.processPixelsInPlace(
+            pixels = deepPixels,
+            width = w,
+            height = h,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.DEEP
+        )
+
+        val expectedRowGray = (((176f - 30f) * 255f) / 195f).toInt().coerceIn(0, 255)
+        val expectedBoxGray = (((130f - 30f) * 255f) / 195f).toInt().coerceIn(0, 255)
+
+        for (modePixels in listOf(normalPixels, deepPixels)) {
+            // Black margins become pure white
+            assertEquals(0xFFFFFFFF.toInt(), modePixels[10 * w + 10])
+            assertEquals(0xFFFFFFFF.toInt(), modePixels[440 * w + 790])
+
+            // Light panel paper (Y=230) becomes pure white
+            assertEquals(255, modePixels[60 * w + 200] and 0xFF)
+
+            // Highlighted table row stays readable light gray with pure black text inside
+            val rowGray = modePixels[185 * w + 200] and 0xFF
+            assertTrue("Highlighted row gray ~ $expectedRowGray, got $rowGray",
+                abs(rowGray - expectedRowGray) <= 2)
+            assertEquals("Dark text inside highlighted row stays crisp black",
+                0, modePixels[200 * w + 250] and 0xFF)
+
+            // Diagram box stays medium gray (never inverted or hard-thresholded to black)
+            val boxGray = modePixels[290 * w + 200] and 0xFF
+            assertTrue("Diagram box gray ~ $expectedBoxGray, got $boxGray",
+                abs(boxGray - expectedBoxGray) <= 2)
+
+            // White handwriting on black margin becomes crisp black
+            assertEquals(0, modePixels[199 * w + 40] and 0xFF)
+        }
+    }
 }
