@@ -284,4 +284,101 @@ class SlideSheetUnitTest {
         assertEquals(sample, pixels[0])
         assertFalse(abs(0) > 1)
     }
+
+    @Test
+    fun deepCleanPreservesPhotosAndBannersWhileCleaningTextAndHandwritingLikeNormal() {
+        val w = 800
+        val h = 450
+        val bg = 0xFF0A0A0A.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val original = IntArray(w * h) { bg }
+
+        // 1. Thin white handwriting stroke (3 px tall, 120 px wide) at (40, 380)
+        for (y in 380..382) {
+            for (x in 40..160) original[y * w + x] = white
+        }
+
+        // 2. Big pure-white title block (60 x 60) at (40, 40) -> NOT colourful/mid-gray, must become BLACK
+        for (y in 40 until 100) {
+            for (x in 40 until 100) original[y * w + x] = white
+        }
+
+        // 3. Colourful photo region (180 x 180) at (560, 120) with mid-gray & colourful pixels + bright Y>220 highlight
+        for (y in 120 until 300) {
+            for (x in 560 until 740) {
+                original[y * w + x] = when {
+                    x in 620..621 && y in 180..180 -> 0xFF101010.toInt() // tiny 2-px dark detail inside photo
+                    y < 180 -> 0xFFDC9678.toInt() // warm skin tone (colourful, Y ~ 166)
+                    y < 240 -> 0xFF646464.toInt() // mid-gray shirt (Y = 100)
+                    else -> 0xFFFAFAFA.toInt()    // bright highlight (Y = 250 > 220 -> white)
+                }
+            }
+        }
+
+        // 4. Filled "Topics to be Covered" banner (260 x 60) at (40, 180) light gray fill with dark text line inside
+        for (y in 180 until 240) {
+            for (x in 40 until 300) {
+                val isText = (y in 204..216 && x in 80..260)
+                original[y * w + x] = if (isText) 0xFF141414.toInt() else 0xFFB8B8B8.toInt() // Y = 184 light gray
+            }
+        }
+
+        // 5. Small isolated 2-pixel speck outside mask at (400, 400)
+        original[400 * w + 400] = white
+        original[400 * w + 401] = white
+
+        val normalPixels = original.copyOf()
+        val deepPixels = original.copyOf()
+
+        PixelProcessor.processPixelsInPlace(
+            pixels = normalPixels,
+            width = w,
+            height = h,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.NORMAL
+        )
+        PixelProcessor.processPixelsInPlace(
+            pixels = deepPixels,
+            width = w,
+            height = h,
+            colourFix = ColourFix.AUTO,
+            colorMode = ColorMode.BW,
+            backgroundRemoval = true,
+            cleanLevel = CleanLevel.DEEP
+        )
+
+        // Background is pure white in both
+        assertEquals(0xFFFFFFFF.toInt(), deepPixels[10 * w + 10])
+
+        // Thin handwriting pixel is IDENTICAL in Normal Clean and Deep Clean
+        assertEquals(normalPixels[381 * w + 100], deepPixels[381 * w + 100])
+        assertEquals(0, deepPixels[381 * w + 100] and 0xFF)
+
+        // Big pure-white title block becomes crisp BLACK (NOT treated as a picture)
+        assertEquals(0, deepPixels[70 * w + 70] and 0xFF)
+
+        // Teacher photo keeps natural grayscale Y (NOT inverted like Normal Clean)
+        val skinExpectedY = (0.299f * 0xDC + 0.587f * 0x96 + 0.114f * 0x78).toInt()
+        val skinActual = deepPixels[150 * w + 650] and 0xFF
+        assertTrue("Photo skin keeps natural luminance", abs(skinActual - skinExpectedY) <= 1)
+        assertEquals(100, deepPixels[210 * w + 650] and 0xFF) // mid-gray shirt preserved
+        assertEquals(255, deepPixels[270 * w + 650] and 0xFF) // Y > 220 becomes white
+
+        // Tiny 2-px dark detail INSIDE photo mask must NOT be erased by speck removal
+        assertTrue("Dark detail inside photo stays dark", (deepPixels[180 * w + 620] and 0xFF) < 30)
+
+        // "Topics to be Covered" banner keeps natural light gray fill with black text inside
+        assertEquals(184, deepPixels[190 * w + 100] and 0xFF)
+        assertEquals(20, deepPixels[210 * w + 150] and 0xFF)
+
+        // Normal Clean remains unchanged (still maps mid-gray shirt via Normal threshold)
+        assertTrue("Normal Clean still processes photo via Normal formula",
+            (normalPixels[210 * w + 650] and 0xFF) != 100)
+
+        // Isolated 2-pixel speck outside mask is erased to white in Deep Clean
+        assertEquals(0xFFFFFFFF.toInt(), deepPixels[400 * w + 400])
+        assertEquals(0xFFFFFFFF.toInt(), deepPixels[400 * w + 401])
+    }
 }

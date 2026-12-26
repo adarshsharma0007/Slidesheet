@@ -124,7 +124,7 @@ fun PreviewAndSaveScreen(
 
     val layout = state.currentLayoutResult
     val sheetAspect = layout.pageWidthMm / layout.pageHeightMm
-    val settingsKey = "${state.outputSettings}_${state.layoutConfig}_${state.items.hashCode()}"
+    val settingsKey = "${state.outputSettings}_${state.previewCacheVersion}_${state.layoutConfig}_${state.items.hashCode()}"
 
     Scaffold(
         containerColor = SlateSurface,

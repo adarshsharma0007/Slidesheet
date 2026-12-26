@@ -46,6 +46,7 @@ data class SlideSheetUiState(
     val isCustomLayoutTab: Boolean = false,
     val layoutConfig: LayoutConfig = SLIDE_SHEET_TEMPLATES.first { it.id == 3 }.config,
     val outputSettings: OutputSettings = OutputSettings(),
+    val previewCacheVersion: Int = 0,
     val exportState: ExportState = ExportState.Idle
 ) {
     val totalCount: Int get() = totalPdfPages
@@ -275,8 +276,16 @@ class SlideSheetViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setCleanLevel(level: CleanLevel) {
+        pdfEngine.clearCaches()
         _uiState.update {
-            it.copy(outputSettings = it.outputSettings.copy(cleanLevel = level))
+            if (it.outputSettings.cleanLevel == level) {
+                it
+            } else {
+                it.copy(
+                    outputSettings = it.outputSettings.copy(cleanLevel = level),
+                    previewCacheVersion = it.previewCacheVersion + 1
+                )
+            }
         }
     }
 
